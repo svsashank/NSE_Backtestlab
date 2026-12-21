@@ -116,6 +116,11 @@ def run_backtest(ind, config, rebalance_dates, initial_capital,
     cost_sell            = config.get('cost_sell', 0.0)
     cash_mode            = config.get('cash_mode', 'partial')
     min_stocks_to_invest = config.get('min_stocks_to_invest', portfolio_size)
+    # Optional selection hook (strategy-supplied). None → original behaviour,
+    # unchanged. Signature: select_fn(ind_slice, screen_date, held, top_n,
+    # hold_zone, all_passing, default_target) -> (target_list, exposure 0..1)
+    select_fn            = config.get('select_fn', None)
+    prev_exposure        = 1.0
     retention_rank       = config.get('retention_rank', 0)
     risk_free_rate       = config.get('risk_free_rate', 0.0)
     no_trim              = config.get('no_trim', False)   # if True, winners are never trimmed back to equal weight
@@ -237,6 +242,13 @@ def run_backtest(ind, config, rebalance_dates, initial_capital,
                                   if t not in holdings]
                 target = (held_kept + buy_candidates)[:portfolio_size]
 
+            exposure = 1.0
+            if select_fn is not None and retention_rank <= 0:
+                target, exposure = select_fn(ind_slice, screen_date, list(holdings.keys()),
+                                             top_n, hold_zone, all_passing, target)
+                target = list(target)[:portfolio_size]
+                exposure = min(max(float(exposure), 0.0), 1.0)
+
             slots_used = len(target)
             cash_slots = portfolio_size - slots_used
             in_cash    = False
@@ -262,7 +274,7 @@ def run_backtest(ind, config, rebalance_dates, initial_capital,
             # Equal allocation per slot; unfilled slots remain as cash.
             # value_per_slot is sized off the equity sleeve budget (post gold
             # carve-out) so the gold allocation isn't diluted by stock buys.
-            value_per_slot = equity_budget / portfolio_size
+            value_per_slot = equity_budget * exposure / portfolio_size
 
             # Trim overweight existing positions back to value_per_slot
             # Skipped when config['no_trim'] = True — winners run freely until exit
@@ -279,6 +291,25 @@ def run_backtest(ind, config, rebalance_dates, initial_capital,
                             holdings[ticker]['shares'] -= trim
                             trade_log.append({'date': rebal_date, 'ticker': ticker,
                                                'action': 'TRIM', 'price': p, 'shares': trim})
+
+            # Top up held positions ONLY at the rebalance where exposure rises
+            # back after a cut (selection hook). Never runs otherwise.
+            topup_now = select_fn is not None and exposure > prev_exposure + 1e-9
+            prev_exposure = exposure
+            if topup_now:
+                for ticker in [t for t in target if t in holdings]:
+                    p = price_row.get(ticker, np.nan)
+                    if pd.isna(p) or p <= 0:
+                        continue
+                    gap = value_per_slot - holdings[ticker]['shares'] * p
+                    if gap > value_per_slot * 0.20:
+                        add = int(gap * (1 - cost_buy) / p)
+                        cost = add * p * (1 + cost_buy)
+                        if add > 0 and cost <= capital:
+                            capital -= cost
+                            holdings[ticker]['shares'] += add
+                            trade_log.append({'date': rebal_date, 'ticker': ticker,
+                                               'action': 'TOPUP', 'price': p, 'shares': add})
 
             # Buy new entrants
             for ticker in [t for t in target if t not in holdings]:

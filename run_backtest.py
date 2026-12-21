@@ -104,6 +104,8 @@ def main():
     config = dict(BASE_CONFIG)
     config.update(strategy.get_config_overrides())
     config["rank_fn"] = strategy.rank_fn       # inject callable — not serialisable
+    if hasattr(strategy, "select_fn"):
+        config["select_fn"] = strategy.select_fn   # optional selection hook
 
     # Allow GUI to override numeric params (on top of strategy overrides)
     int_keys  = ["portfolio_size", "sma_short", "sma_long", "min_stocks_to_invest", "retention_rank",
@@ -291,7 +293,7 @@ def main():
         "date_range_end"  : str(bt_end.date()),
         "initial_capital" : initial_capital,
         "params"          : {k: clean(v) for k, v in config.items()
-                             if not k.startswith("_") and k not in ("rank_fn",) and not callable(v)},
+                             if not k.startswith("_") and k not in ("rank_fn", "select_fn") and not callable(v)},
         "performance"     : {k: clean(v) for k, v in stats.items()},
         "equity_curve"    : df_to_records(portfolio_df.reset_index().rename(columns={"index": "date"})),
         "trades"          : df_to_records(trades_df),

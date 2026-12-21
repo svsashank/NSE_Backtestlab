@@ -72,8 +72,8 @@ def trade_stats(trades_df, portfolio_df, cost_buy=0.0, cost_sell=0.0, whipsaw_da
 
     t = trades_df.copy()
     t['date'] = pd.to_datetime(t['date'])
-    t = t[t['action'].isin(['BUY', 'SELL', 'TRIM', 'SELL_CASH', 'SELL_CAP'])].sort_values('date', kind='stable')
-    sells = t[t['action'] != 'BUY']
+    t = t[t['action'].isin(['BUY', 'TOPUP', 'SELL', 'TRIM', 'SELL_CASH', 'SELL_CAP'])].sort_values('date', kind='stable')
+    sells = t[~t['action'].isin(['BUY', 'TOPUP'])]
 
     values = portfolio_df['value'].astype(float)
     yrs = max((values.index[-1] - values.index[0]).days / 365.25, 1e-9)
@@ -95,6 +95,15 @@ def trade_stats(trades_df, portfolio_df, cost_buy=0.0, cost_sell=0.0, whipsaw_da
             if le is not None and (d - le).days <= whipsaw_days:
                 reentries += 1
             open_pos[tk] = {'shares': sh, 'cost': px * (1 + cost_buy), 'entry': d}
+            continue
+        if act == 'TOPUP':
+            # Add to an open position at weighted-average cost. Approximation:
+            # added shares inherit the original entry date for holding period.
+            pos = open_pos.get(tk)
+            if pos is not None:
+                tot = pos['shares'] + sh
+                pos['cost'] = (pos['cost'] * pos['shares'] + px * (1 + cost_buy) * sh) / tot
+                pos['shares'] = tot
             continue
         pos = open_pos.get(tk)
         if pos is None:
